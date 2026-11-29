@@ -51,7 +51,7 @@ def ligado():
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        m = re.fullmatch(r"/img/([A-Za-z0-9_-]{8,64}\.jpg)", self.path.split("?")[0])
+        m = re.fullmatch(r"/img/([A-Za-z0-9_-]{8,64}\.(?:jpg|mp4))", self.path.split("?")[0])
         if self.path in ("/", "/health"):
             self._send(200, b"ok", "text/plain")
             return
@@ -63,7 +63,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, b"not found", "text/plain")
             return
         with open(caminho, "rb") as f:
-            self._send(200, f.read(), "image/jpeg")
+            self._send(200, f.read(), "video/mp4" if caminho.endswith(".mp4") else "image/jpeg")
 
     def _send(self, code, data, ctype):
         self.send_response(code)
