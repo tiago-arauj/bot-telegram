@@ -253,22 +253,27 @@ async def foto_do_link(cliente, link):
 
 # ------------------------------------------------------------------ publicar
 
+async def arte_da_oferta(bot, item):
+    """Arte do story (JPEG) com a foto do Telegram ou a do anúncio."""
+    foto = None
+    if item.get("foto"):
+        try:
+            arq = await bot.get_file(item["foto"])
+            foto = bytes(await arq.download_as_bytearray())
+        except Exception as e:
+            log.info("Não baixei a foto do Telegram: %s", e)
+    if foto is None:
+        async with httpx.AsyncClient() as cliente:
+            foto = await foto_do_link(cliente, item["link"])
+    return await asyncio.to_thread(gerar_arte, item["dados"], foto)
+
+
 async def publicar_story(bot, item):
     """Gera a arte e publica como Story. Retorna (ok, erro)."""
     if not ligado():
         return False, "Instagram não configurado ou desligado"
+    jpg = await arte_da_oferta(bot, item)
     async with httpx.AsyncClient() as cliente:
-        foto = None
-        if item.get("foto"):
-            try:
-                arq = await bot.get_file(item["foto"])
-                foto = bytes(await arq.download_as_bytearray())
-            except Exception as e:
-                log.info("Não baixei a foto do Telegram: %s", e)
-        if foto is None:
-            foto = await foto_do_link(cliente, item["link"])
-
-        jpg = await asyncio.to_thread(gerar_arte, item["dados"], foto)
         os.makedirs(IMG_DIR, exist_ok=True)
         nome = secrets.token_urlsafe(16) + ".jpg"
         with open(os.path.join(IMG_DIR, nome), "wb") as f:
