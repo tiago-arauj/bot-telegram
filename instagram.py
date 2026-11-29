@@ -22,7 +22,7 @@ import oferta
 
 log = logging.getLogger("instagram")
 
-API = "https://graph.instagram.com/v27.0"
+API = os.environ.get("IG_API", "https://graph.instagram.com/v27.0").strip().rstrip("/")
 IG_USER_ID = os.environ.get("IG_USER_ID", "").strip()
 PUBLIC_URL = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
 CANAL_TEXTO = os.environ.get("IG_CTA", "t.me/pechincharapida").strip()
@@ -276,10 +276,11 @@ async def publicar_story(bot, item):
         url = f"{PUBLIC_URL}/img/{nome}"
 
         auth = {"Authorization": f"Bearer {token()}"}
+        tk = {"access_token": token()}
         r = await cliente.post(
             f"{API}/{IG_USER_ID}/media",
             headers=auth,
-            data={"image_url": url, "media_type": "STORIES"},
+            data={"image_url": url, "media_type": "STORIES", **tk},
             timeout=60,
         )
         js = r.json()
@@ -288,7 +289,7 @@ async def publicar_story(bot, item):
         cid = js["id"]
 
         for _ in range(30):  # até ~5 min
-            s = (await cliente.get(f"{API}/{cid}", headers=auth, params={"fields": "status_code"}, timeout=30)).json()
+            s = (await cliente.get(f"{API}/{cid}", headers=auth, params={"fields": "status_code", **tk}, timeout=30)).json()
             status = s.get("status_code")
             if status == "FINISHED":
                 break
@@ -296,7 +297,7 @@ async def publicar_story(bot, item):
                 return False, f"status {status}"
             await asyncio.sleep(10)
 
-        p = (await cliente.post(f"{API}/{IG_USER_ID}/media_publish", headers=auth, data={"creation_id": cid}, timeout=60)).json()
+        p = (await cliente.post(f"{API}/{IG_USER_ID}/media_publish", headers=auth, data={"creation_id": cid, **tk}, timeout=60)).json()
         if "id" not in p:
             return False, f"publish: {p.get('error', p)}"
         log.info("Story publicado (oferta #%s): %s", item["id"], p["id"])
@@ -305,8 +306,8 @@ async def publicar_story(bot, item):
 
 async def renovar_token():
     """Tokens de longa duração valem 60 dias; renova se o último refresh tiver mais de 7 dias."""
-    if not configurado():
-        return
+    if not configurado() or "graph.facebook.com" in API:
+        return  # token de usuário do sistema (login pelo Facebook) não expira
     ultimo = db.get_cfg("ig_token_renovado_em")
     if ultimo and datetime.now(timezone.utc) - datetime.fromisoformat(ultimo) < timedelta(days=7):
         return
