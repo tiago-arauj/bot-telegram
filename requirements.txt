@@ -1,2 +1,4 @@
 python-telegram-bot[job-queue]>=21.9,<23
 tzdata
+Pillow>=10.1
+matplotlib>=3.8
