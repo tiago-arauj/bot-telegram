@@ -50,6 +50,7 @@ TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/Sao_Paulo"))
 RODAPE = os.environ.get("FOOTER", "").strip()
 DIAS_DUPLICADO = 3
 TAREFAS = set()  # stories do Instagram em andamento
+STORY_LINK_MIN = int(os.environ.get("STORY_LINK_MIN") or 50)  # % OFF mínimo pra te mandar o story com link
 
 PADROES = {
     "intervalo": os.environ.get("INTERVALO_MIN", "30"),
@@ -83,6 +84,7 @@ Eu mostro a prévia e você escolhe: <b>postar agora</b> ou <b>mandar pra fila</
 /config – ver as configurações
 /stats – quantas ofertas foram postadas
 /instagram on|off – liga ou desliga os stories no Instagram
+/story 12 – arte + link pra postar story com figurinha de link
 /meuid – mostra o seu ID do Telegram"""
 
 
@@ -180,6 +182,10 @@ async def publicar(bot, item):
         tarefa = asyncio.create_task(story_instagram(bot, item))
         TAREFAS.add(tarefa)
         tarefa.add_done_callback(TAREFAS.discard)
+    if (oferta.desconto(item["dados"]) or 0) >= STORY_LINK_MIN:
+        tarefa = asyncio.create_task(story_com_link(bot, item))
+        TAREFAS.add(tarefa)
+        tarefa.add_done_callback(TAREFAS.discard)
     return True, "; ".join(erros) if erros else None
 
 
@@ -191,6 +197,27 @@ async def story_instagram(bot, item):
         ok, erro = False, str(e)
     if not ok:
         await avisar_admins(bot, f"⚠️ Instagram: não postei o story da oferta {resumo(item)}\n{erro}")
+
+
+async def story_com_link(bot, item, destinos=None):
+    """Manda a arte + o link de afiliado pra postar o story com figurinha de link."""
+    try:
+        jpg = await instagram.arte_da_oferta(bot, item)
+    except Exception:
+        log.exception("Falha ao gerar a arte do story")
+        return
+    legenda = (
+        f"📸 Story com link · {resumo(item)}\n\n"
+        "1. Salve esta imagem\n"
+        "2. Poste no story do Instagram\n"
+        "3. Figurinha \"Link\" → cole:\n"
+        f"{item['link']}"
+    )
+    for chat_id in destinos or ADMIN_IDS:
+        try:
+            await bot.send_photo(chat_id, jpg, caption=legenda)
+        except TelegramError as e:
+            log.warning("Não mandei o story com link: %s", e)
 
 
 async def avisar_admins(bot, texto):
@@ -378,6 +405,17 @@ async def cmd_instagram(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+@so_admin
+async def cmd_story(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    oid = _id_do_argumento(context)
+    item = db.get(oid) if oid else None
+    if not item:
+        await update.effective_message.reply_text("Use assim: /story 12  (o número aparece no /fila e na prévia)")
+        return
+    await update.effective_message.reply_text("Gerando a arte…")
+    await story_com_link(context.bot, item, [update.effective_chat.id])
+
+
 async def manutencao(context: ContextTypes.DEFAULT_TYPE):
     await instagram.renovar_token()
     await asyncio.to_thread(instagram.limpar_imagens)
@@ -556,6 +594,7 @@ def main():
     app.add_handler(CommandHandler("config", cmd_config))
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("instagram", cmd_instagram))
+    app.add_handler(CommandHandler("story", cmd_story))
     app.add_handler(CallbackQueryHandler(botoes))
     app.add_handler(
         MessageHandler(
