@@ -4,6 +4,7 @@ Você manda a oferta no privado do bot -> ele mostra a prévia ->
 você posta na hora ou joga na fila -> a fila é disparada sozinha
 no canal, respeitando o intervalo e o horário configurados.
 """
+import asyncio
 import functools
 import logging
 import os
@@ -29,6 +30,7 @@ from telegram.ext import (
 )
 
 import db
+import instagram
 import oferta
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
@@ -47,6 +49,7 @@ ADMIN_IDS = {
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "America/Sao_Paulo"))
 RODAPE = os.environ.get("FOOTER", "").strip()
 DIAS_DUPLICADO = 3
+TAREFAS = set()  # stories do Instagram em andamento
 
 PADROES = {
     "intervalo": os.environ.get("INTERVALO_MIN", "30"),
@@ -79,6 +82,7 @@ Eu mostro a prévia e você escolhe: <b>postar agora</b> ou <b>mandar pra fila</
 /horario 8 23 – postar só entre 8h e 23h
 /config – ver as configurações
 /stats – quantas ofertas foram postadas
+/instagram on|off – liga ou desliga os stories no Instagram
 /meuid – mostra o seu ID do Telegram"""
 
 
@@ -172,7 +176,21 @@ async def publicar(bot, item):
         db.set_status(item["id"], "erro", "; ".join(erros))
         return False, "; ".join(erros)
     db.marcar_postada(item["id"])
+    if instagram.ligado():
+        tarefa = asyncio.create_task(story_instagram(bot, item))
+        TAREFAS.add(tarefa)
+        tarefa.add_done_callback(TAREFAS.discard)
     return True, "; ".join(erros) if erros else None
+
+
+async def story_instagram(bot, item):
+    try:
+        ok, erro = await instagram.publicar_story(bot, item)
+    except Exception as e:
+        log.exception("Falha no story do Instagram")
+        ok, erro = False, str(e)
+    if not ok:
+        await avisar_admins(bot, f"⚠️ Instagram: não postei o story da oferta {resumo(item)}\n{erro}")
 
 
 async def avisar_admins(bot, texto):
@@ -342,6 +360,27 @@ async def cmd_config(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"Próximo post: {_proximo_disparo()}"
     )
     await update.effective_message.reply_text(texto)
+
+
+@so_admin
+async def cmd_instagram(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg = (context.args[0].lower() if context.args else "")
+    if arg in ("on", "ligar"):
+        db.set_cfg("ig_ligado", "1")
+    elif arg in ("off", "desligar"):
+        db.set_cfg("ig_ligado", "0")
+    if not instagram.configurado():
+        estado = "⚠️ não configurado (faltam IG_USER_ID, IG_TOKEN ou PUBLIC_URL)"
+    else:
+        estado = "▶️ ligado" if instagram.ligado() else "⏸️ desligado"
+    await update.effective_message.reply_text(
+        f"📸 Stories no Instagram: {estado}\nUse /instagram on ou /instagram off."
+    )
+
+
+async def manutencao(context: ContextTypes.DEFAULT_TYPE):
+    await instagram.renovar_token()
+    await asyncio.to_thread(instagram.limpar_imagens)
 
 
 @so_admin
@@ -516,6 +555,7 @@ def main():
     app.add_handler(CommandHandler("horario", cmd_horario))
     app.add_handler(CommandHandler("config", cmd_config))
     app.add_handler(CommandHandler("stats", cmd_stats))
+    app.add_handler(CommandHandler("instagram", cmd_instagram))
     app.add_handler(CallbackQueryHandler(botoes))
     app.add_handler(
         MessageHandler(
@@ -526,6 +566,8 @@ def main():
     app.add_error_handler(erro_geral)
 
     app.job_queue.run_repeating(disparo, interval=60, first=15)
+    app.job_queue.run_repeating(manutencao, interval=6 * 3600, first=60)
+    instagram.iniciar_servidor()
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
