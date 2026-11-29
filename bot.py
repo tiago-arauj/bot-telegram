@@ -8,7 +8,8 @@ import asyncio
 import functools
 import logging
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from datetime import time as dtime
 from zoneinfo import ZoneInfo
 
 from telegram import (
@@ -32,6 +33,7 @@ from telegram.ext import (
 import db
 import instagram
 import oferta
+import reels
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -85,6 +87,8 @@ Eu mostro a prévia e você escolhe: <b>postar agora</b> ou <b>mandar pra fila</
 /stats – quantas ofertas foram postadas
 /instagram on|off – liga ou desliga os stories no Instagram
 /story 12 – arte + link pra postar story com figurinha de link
+/reels – posta agora o Reels com os achadinhos do dia (sai sozinho às 20h)
+/reelsteste – gera o vídeo e manda só pra você
 /meuid – mostra o seu ID do Telegram"""
 
 
@@ -416,6 +420,45 @@ async def cmd_story(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await story_com_link(context.bot, item, [update.effective_chat.id])
 
 
+async def reels_diario(context: ContextTypes.DEFAULT_TYPE):
+    if not instagram.ligado():
+        return
+    if db.get_cfg("reels_ultimo") == datetime.now(timezone.utc).date().isoformat():
+        return
+    try:
+        ok, msg = await reels.publicar(context.bot)
+    except Exception as e:
+        log.exception("Falha no Reels diário")
+        ok, msg = False, str(e)
+    await avisar_admins(context.bot, ("🎬 " if ok else "⚠️ Reels do dia: ") + msg)
+
+
+@so_admin
+async def cmd_reels(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text("🎬 Montando e publicando o Reels (leva uns minutos)…")
+    try:
+        ok, msg = await reels.publicar(context.bot)
+    except Exception as e:
+        log.exception("Falha no Reels")
+        ok, msg = False, str(e)
+    await update.effective_message.reply_text(("✅ " if ok else "⚠️ ") + msg)
+
+
+@so_admin
+async def cmd_reelsteste(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text("🎬 Montando o vídeo de teste…")
+    try:
+        caminho, itens = await reels.gerar(context.bot)
+    except Exception as e:
+        log.exception("Falha no Reels de teste")
+        caminho, itens = None, str(e)
+    if caminho is None:
+        await update.effective_message.reply_text(f"⚠️ {itens}")
+        return
+    with open(caminho, "rb") as f:
+        await context.bot.send_video(update.effective_chat.id, f, caption=reels.legenda(itens)[:1000])
+
+
 async def manutencao(context: ContextTypes.DEFAULT_TYPE):
     await instagram.renovar_token()
     await asyncio.to_thread(instagram.limpar_imagens)
@@ -595,6 +638,8 @@ def main():
     app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler("instagram", cmd_instagram))
     app.add_handler(CommandHandler("story", cmd_story))
+    app.add_handler(CommandHandler("reels", cmd_reels))
+    app.add_handler(CommandHandler("reelsteste", cmd_reelsteste))
     app.add_handler(CallbackQueryHandler(botoes))
     app.add_handler(
         MessageHandler(
@@ -606,6 +651,7 @@ def main():
 
     app.job_queue.run_repeating(disparo, interval=60, first=15)
     app.job_queue.run_repeating(manutencao, interval=6 * 3600, first=60)
+    app.job_queue.run_daily(reels_diario, time=dtime(hour=int(os.environ.get("REELS_HORA") or 20), tzinfo=TZ))
     instagram.iniciar_servidor()
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
