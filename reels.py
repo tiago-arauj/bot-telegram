@@ -72,7 +72,7 @@ def _slide_texto(linhas, rodape=None):
 
 
 def montar_video(artes, destino):
-    """artes: lista de JPEG (bytes) das ofertas. Gera MP4 1080x1920 no caminho destino."""
+    """artes: lista de JPEG (bytes) das ofertas. Gera MP4 720x1280 no caminho destino."""
     hoje = datetime.now().strftime("%d/%m")
     abertura = _slide_texto(
         [(f"{len(artes)} ACHADINHOS", 96, (255, 255, 255)), ("DO DIA", 96, instagram.AMARELO), (hoje, 60, (255, 240, 230))]
@@ -87,8 +87,8 @@ def montar_video(artes, destino):
         cmd = [_ffmpeg(), "-y", "-loglevel", "error"]
         for i, (jpg, dur) in enumerate(slides):
             caminho = os.path.join(tmp, f"s{i}.jpg")
-            with open(caminho, "wb") as f:
-                f.write(jpg)
+            # 720x1280 basta para Reels e usa bem menos memória no servidor
+            Image.open(io.BytesIO(jpg)).convert("RGB").resize((720, 1280), Image.LANCZOS).save(caminho, "JPEG", quality=90)
             cmd += ["-loop", "1", "-framerate", "30", "-t", f"{dur + TRANS:.2f}", "-i", caminho]
         total = sum(d for _, d in slides) + TRANS
         cmd += ["-f", "lavfi", "-t", f"{total:.2f}", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
@@ -100,11 +100,12 @@ def montar_video(artes, destino):
             saida = f"[v{i}]"
             filtros.append(f"{anterior}[{i}:v]xfade=transition=slideleft:duration={TRANS}:offset={offset:.2f}{saida}")
             anterior = saida
-        filtros.append(f"{anterior}scale=1080:1920,format=yuv420p[vout]")
+        filtros.append(f"{anterior}format=yuv420p[vout]")
         cmd += [
             "-filter_complex", ";".join(filtros),
             "-map", "[vout]", "-map", f"{len(slides)}:a",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-r", "30",
+            "-threads", "2", "-filter_threads", "1", "-x264-params", "rc-lookahead=10",
             "-c:a", "aac", "-b:a", "96k", "-shortest", "-movflags", "+faststart",
             destino,
         ]
