@@ -34,6 +34,7 @@ import db
 import instagram
 import oferta
 import reels
+import tiktok
 
 logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -89,6 +90,8 @@ Eu mostro a prévia e você escolhe: <b>postar agora</b> ou <b>mandar pra fila</
 /story 12 – arte + link pra postar story com figurinha de link
 /reels – posta agora o Reels com os achadinhos do dia (sai sozinho às 20h)
 /reelsteste – gera o vídeo e manda só pra você
+/tiktok 12 – vídeo curto da oferta 12 pronto pro TikTok
+/tiktok on|off – liga ou desliga o vídeo automático a cada post
 /meuid – mostra o seu ID do Telegram"""
 
 
@@ -190,6 +193,10 @@ async def publicar(bot, item):
         tarefa = asyncio.create_task(story_com_link(bot, item))
         TAREFAS.add(tarefa)
         tarefa.add_done_callback(TAREFAS.discard)
+        if tiktok_ligado():
+            tarefa = asyncio.create_task(video_tiktok(bot, item))
+            TAREFAS.add(tarefa)
+            tarefa.add_done_callback(TAREFAS.discard)
     return True, "; ".join(erros) if erros else None
 
 
@@ -222,6 +229,41 @@ async def story_com_link(bot, item, destinos=None):
             await bot.send_photo(chat_id, jpg, caption=legenda)
         except TelegramError as e:
             log.warning("Não mandei o story com link: %s", e)
+
+
+def tiktok_ligado():
+    return db.get_cfg("tiktok_ligado", "1") == "1"
+
+
+TIKTOK_LOCK = asyncio.Lock()  # um vídeo por vez, pra não estourar a memória do servidor
+
+
+async def video_tiktok(bot, item, destinos=None):
+    """Gera o vídeo curto da oferta e manda no privado, pronto pra postar no TikTok."""
+    try:
+        async with TIKTOK_LOCK:
+            caminho = await tiktok.gerar(bot, item)
+    except Exception:
+        log.exception("Falha ao gerar o vídeo do TikTok")
+        for chat_id in destinos or ADMIN_IDS:
+            try:
+                await bot.send_message(chat_id, f"⚠️ Não consegui gerar o vídeo do TikTok da oferta {resumo(item)}")
+            except TelegramError:
+                pass
+        return
+    legenda = (
+        f"🎵 TikTok · {resumo(item)}\n\n"
+        "1. Salve o vídeo\n"
+        "2. Poste no TikTok com um som em alta\n"
+        "3. Copie a legenda abaixo\n\n"
+        f"{tiktok.legenda(item)}"
+    )[:1024]
+    for chat_id in destinos or ADMIN_IDS:
+        try:
+            with open(caminho, "rb") as f:
+                await bot.send_video(chat_id, f, caption=legenda, supports_streaming=True)
+        except TelegramError as e:
+            log.warning("Não mandei o vídeo do TikTok: %s", e)
 
 
 async def avisar_admins(bot, texto):
@@ -420,6 +462,29 @@ async def cmd_story(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await story_com_link(context.bot, item, [update.effective_chat.id])
 
 
+@so_admin
+async def cmd_tiktok(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg = (context.args[0].lower() if context.args else "")
+    if arg in ("on", "ligar", "off", "desligar"):
+        db.set_cfg("tiktok_ligado", "1" if arg in ("on", "ligar") else "0")
+        estado = "▶️ ligado" if tiktok_ligado() else "⏸️ desligado"
+        await update.effective_message.reply_text(
+            f"🎵 Vídeo do TikTok a cada post: {estado}\n(só para ofertas com {STORY_LINK_MIN}% OFF ou mais)"
+        )
+        return
+    oid = _id_do_argumento(context)
+    item = db.get(oid) if oid else None
+    if not item:
+        estado = "▶️ ligado" if tiktok_ligado() else "⏸️ desligado"
+        await update.effective_message.reply_text(
+            f"Use assim: /tiktok 12  (o número aparece no /fila e na prévia)\n"
+            f"Vídeo automático a cada post: {estado} · /tiktok on ou /tiktok off"
+        )
+        return
+    await update.effective_message.reply_text("🎵 Montando o vídeo do TikTok…")
+    await video_tiktok(context.bot, item, [update.effective_chat.id])
+
+
 async def reels_diario(context: ContextTypes.DEFAULT_TYPE):
     if not instagram.ligado():
         return
@@ -605,6 +670,7 @@ async def ao_iniciar(app: Application):
             BotCommand("retomar", "Voltar o disparo"),
             BotCommand("intervalo", "Minutos entre posts"),
             BotCommand("horario", "Janela de postagem"),
+            BotCommand("tiktok", "Vídeo pro TikTok: /tiktok 12"),
             BotCommand("ajuda", "Como usar"),
             BotCommand("meuid", "Seu ID do Telegram"),
         ]
@@ -640,6 +706,7 @@ def main():
     app.add_handler(CommandHandler("story", cmd_story))
     app.add_handler(CommandHandler("reels", cmd_reels))
     app.add_handler(CommandHandler("reelsteste", cmd_reelsteste))
+    app.add_handler(CommandHandler("tiktok", cmd_tiktok))
     app.add_handler(CallbackQueryHandler(botoes))
     app.add_handler(
         MessageHandler(
